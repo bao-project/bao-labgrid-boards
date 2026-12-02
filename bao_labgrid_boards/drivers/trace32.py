@@ -73,7 +73,7 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         # pylint: disable=attribute-defined-outside-init
         self.powerview = config.get_tool(self.executable) if config else self.executable
         self.t32rem = config.get_tool("t32rem") if config else "t32rem"
-        self.workdir = f"/tmp/labgrid-t32-{self.port}"
+        self.workdir = None
 
     def on_activate(self):
         pass
@@ -85,6 +85,18 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         """Run a command where the debugger is and return its output."""
         wrapped = self.debugger.wrap_command(command)  # pylint: disable=no-member
         return processwrapper.check_output(wrapped).decode(errors="replace")
+
+    def _dir(self):
+        """PowerView's working directory, on the machine it runs on.
+
+        One per user: the users of a lab share that machine's /tmp, and a
+        directory another one created cannot be written."""
+        if self.workdir is None:
+            # pylint: disable=attribute-defined-outside-init
+            self.workdir = self._run([
+                "sh", "-c", f"d=/tmp/labgrid-t32-{self.port}-run-$(id -u) && mkdir -p $d && echo $d",
+            ]).strip()
+        return self.workdir
 
     def _stage(self, path):
         """Make a file reachable by PowerView and return its path there."""
@@ -112,7 +124,7 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
 
     def config(self):
         """The PowerView configuration file."""
-        lines = ["OS=", f"ID=T32_{self.port}", f"SYS={self.sys}", f"TMP={self.workdir}", ""]
+        lines = ["OS=", f"ID=T32_{self.port}", f"SYS={self.sys}", f"TMP={self._dir()}", ""]
         lines += ["PBI=", "USB"]
         if self.node:
             lines.append(f"NODE={self.node}")
@@ -125,7 +137,7 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         """The PRACTICE commands for a list of (path on the debugger's machine, address)."""
         # a command that fails anywhere below, and a script that ends with
         # "ENDDO FAILED <reason>", leave the reason in a file for load()
-        failed = f"{self.workdir}/failed"
+        failed = f"{self._dir()}/failed"
         lines = ["ON ERROR GOSUB", "(", "  PRIVATE &reason", "  &reason=ERROR.MESSAGE()",
                  f'  OPEN #1 "{failed}" /Create', '  WRITE #1 "&reason"', "  CLOSE #1", "  END", ")",
                  "PRIVATE &result"]
@@ -147,7 +159,7 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         if self.go:
             lines.append("Go")
         # tells load() that the script ran to its end
-        lines += [f'OPEN #1 "{self.workdir}/done" /Create', "CLOSE #1", "ENDDO"]
+        lines += [f'OPEN #1 "{self._dir()}/done" /Create', "CLOSE #1", "ENDDO"]
         return "\n".join(lines) + "\n"
 
     @Driver.check_active
@@ -181,7 +193,7 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         launch = " ".join(shlex.quote(arg) for arg in (self.powerview, "-c", config))
         if self.xvfb:
             launch = f"xvfb-run -a {launch}"
-        self._run(["sh", "-c", f"mkdir -p {self.workdir} && cd {self.workdir} && rm -f done failed && "
+        self._run(["sh", "-c", f"cd {self._dir()} && rm -f done failed && "
                                f"nohup {launch} > powerview.log 2>&1 < /dev/null &"])
         deadline = time.monotonic() + self.timeout
         while not self.running():
@@ -191,9 +203,9 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
 
         self._run([self.t32rem, "localhost", f"port={self.port}", "DO", practice])
         deadline = time.monotonic() + self.script_timeout
-        while not self._exists(f"{self.workdir}/done"):
-            if self._exists(f"{self.workdir}/failed"):
-                reason = self._run(["cat", f"{self.workdir}/failed"]).strip()
+        while not self._exists(f"{self._dir()}/done"):
+            if self._exists(f"{self._dir()}/failed"):
+                reason = self._run(["cat", f"{self._dir()}/failed"]).strip()
                 raise RuntimeError("the load script failed: " + reason.removeprefix("FAILED").strip())
             if time.monotonic() > deadline:
                 raise TimeoutError("the load script did not finish: " + self._where())
@@ -245,6 +257,6 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
     def log(self):
         """What PowerView printed since it was started."""
         try:
-            return self._run(["cat", f"{self.workdir}/powerview.log"])
+            return self._run(["cat", f"{self._dir()}/powerview.log"])
         except subprocess.CalledProcessError:
             return ""
