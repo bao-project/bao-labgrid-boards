@@ -78,6 +78,9 @@ tools:
 2. images only, which needs `init`: after the init script, an ELF is loaded
    with `Data.LOAD.Elf`, a raw binary with `Data.LOAD.Binary` at its address.
 
+A command that fails in a script ends `load()` at once with TRACE32's
+message, and so does a script that ends with `ENDDO FAILED <reason>`.
+
 Then `Go`, unless `go` is off. `command("Break")` sends any TRACE32 command,
 `stop()` quits PowerView, `log()` returns what it printed.
 

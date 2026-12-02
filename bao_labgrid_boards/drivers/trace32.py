@@ -123,11 +123,19 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
 
     def practice(self, images, entry=None):
         """The PRACTICE commands for a list of (path on the debugger's machine, address)."""
+        # a command that fails anywhere below, and a script that ends with
+        # "ENDDO FAILED <reason>", leave the reason in a file for load()
+        failed = f"{self.workdir}/failed"
+        lines = ["ON ERROR GOSUB", "(", "  PRIVATE &reason", "  &reason=ERROR.MESSAGE()",
+                 f'  OPEN #1 "{failed}" /Create', '  WRITE #1 "&reason"', "  CLOSE #1", "  END", ")",
+                 "PRIVATE &result"]
         if images[0][0].endswith(".cmm"):
             arguments = " ".join(f'"{path}"' for path, _ in images[1:])
-            lines = [f'DO "{images[0][0]}" {arguments}'.rstrip()]
+            lines += [f'DO "{images[0][0]}" {arguments}'.rstrip(), "ENTRY %LINE &result",
+                      'IF STRing.SCAN("&result","FAILED",0)==0', "(",
+                      f'  OPEN #1 "{failed}" /Create', '  WRITE #1 "&result"', "  CLOSE #1", "  END", ")"]
         else:
-            lines = [f'DO "{self._stage(self.init)}"']
+            lines.append(f'DO "{self._stage(self.init)}"')
             for path, address in images:
                 if address:
                     lines.append(f'Data.LOAD.Binary "{path}" {address}')
@@ -173,7 +181,7 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         launch = " ".join(shlex.quote(arg) for arg in (self.powerview, "-c", config))
         if self.xvfb:
             launch = f"xvfb-run -a {launch}"
-        self._run(["sh", "-c", f"mkdir -p {self.workdir} && cd {self.workdir} && rm -f done && "
+        self._run(["sh", "-c", f"mkdir -p {self.workdir} && cd {self.workdir} && rm -f done failed && "
                                f"nohup {launch} > powerview.log 2>&1 < /dev/null &"])
         deadline = time.monotonic() + self.timeout
         while not self.running():
@@ -184,6 +192,9 @@ class Trace32Driver(Driver):  # pylint: disable=too-many-instance-attributes
         self._run([self.t32rem, "localhost", f"port={self.port}", "DO", practice])
         deadline = time.monotonic() + self.script_timeout
         while not self._exists(f"{self.workdir}/done"):
+            if self._exists(f"{self.workdir}/failed"):
+                reason = self._run(["cat", f"{self.workdir}/failed"]).strip()
+                raise RuntimeError("the load script failed: " + reason.removeprefix("FAILED").strip())
             if time.monotonic() > deadline:
                 raise TimeoutError("the load script did not finish: " + self._where())
             time.sleep(1)
